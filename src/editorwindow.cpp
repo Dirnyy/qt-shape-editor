@@ -7,6 +7,7 @@
 #include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QHeaderView>
+#include <QLabel>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
@@ -52,6 +53,12 @@ EditorWindow::EditorWindow(QWidget *parent) : QWidget(parent)
     auto *panel = new QVBoxLayout;
     panel->addLayout(form);
     panel->addWidget(addButton);
+    panel->addSpacing(14);
+    auto *hint = new QLabel("Выберите две фигуры,\nудерживая Ctrl.");
+    panel->addWidget(hint);
+    linkButton = new QPushButton("Соединить фигуры");
+    linkButton->setEnabled(false);
+    panel->addWidget(linkButton);
     panel->addStretch();
 
     scene = new QGraphicsScene(this);
@@ -62,9 +69,9 @@ EditorWindow::EditorWindow(QWidget *parent) : QWidget(parent)
     view->setBackgroundBrush(Qt::white);
 
     model = new QSqlTableModel(this);
-    model->setTable("shape_list");
+    model->setTable("shape_details");
     model->setSort(0, Qt::AscendingOrder);
-    const QStringList headers = {"№", "Фигура", "Ширина", "Высота", "X", "Y", "Всего этого типа"};
+    const QStringList headers = {"№", "Фигура", "Ширина", "Высота", "X", "Y", "Всего этого типа", "Связи (№)"};
     for (int i = 0; i < headers.size(); ++i)
         model->setHeaderData(i, Qt::Horizontal, headers[i]);
 
@@ -72,11 +79,13 @@ EditorWindow::EditorWindow(QWidget *parent) : QWidget(parent)
     table->setModel(model);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setSelectionMode(QAbstractItemView::ExtendedSelection);
     table->verticalHeader()->hide();
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     table->horizontalHeader()->setSectionResizeMode(6, QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setSectionResizeMode(7, QHeaderView::ResizeToContents);
     table->setAlternatingRowColors(true);
 
     auto *top = new QHBoxLayout;
@@ -89,22 +98,29 @@ EditorWindow::EditorWindow(QWidget *parent) : QWidget(parent)
     if (refreshTable()) {
         for (int row = 0; row < model->rowCount(); ++row)
             drawShape(model->record(row));
+        loadLinks();
     } else {
         addButton->setEnabled(false);
     }
 
     scene->installEventFilter(this);
     connect(addButton, &QPushButton::clicked, this, &EditorWindow::addShape);
+    connect(linkButton, &QPushButton::clicked, this, &EditorWindow::addLink);
+    connect(scene, &QGraphicsScene::changed, this, &EditorWindow::updateLines);
+    connect(scene, &QGraphicsScene::selectionChanged, this, [this] {
+        Link link = selectedPair();
+        linkButton->setEnabled(link.first != link.second && !lines.contains(link));
+    });
     connect(table, &QTableView::clicked, this, [this](const QModelIndex &index) {
-        auto id = model->record(index.row()).value("id");
         scene->clearSelection();
-        for (auto *item : scene->items()) {
-            if (item->data(ShapeId) == id) {
+        for (const auto &row : table->selectionModel()->selectedRows()) {
+            auto *item = shapes.value(row.data().toLongLong());
+            if (item)
                 item->setSelected(true);
-                view->ensureVisible(item);
-                break;
-            }
         }
+        auto *clicked = shapes.value(model->record(index.row()).value("id").toLongLong());
+        if (clicked)
+            view->ensureVisible(clicked);
     });
 }
 
@@ -127,7 +143,14 @@ QPointF EditorWindow::freePosition(int width, int height) const
     for (int y = gap; ; y += height + gap) {
         for (int x = gap; x + width + gap <= sceneWidth; x += width + gap) {
             QRectF area(x, y, width, height);
-            if (scene->items(area, Qt::IntersectsItemBoundingRect).isEmpty())
+            bool occupied = false;
+            for (auto *item : scene->items(area, Qt::IntersectsItemBoundingRect)) {
+                if (item->data(ShapeId).isValid()) {
+                    occupied = true;
+                    break;
+                }
+            }
+            if (!occupied)
                 return QPointF(x, y);
         }
     }
@@ -195,6 +218,7 @@ void EditorWindow::drawShape(const QSqlRecord &record)
     }
 
     auto id = record.value("id");
+    shapes.insert(id.toLongLong(), item);
     item->setPos(record.value("x").toDouble(), record.value("y").toDouble());
     scene->setSceneRect(scene->sceneRect().united(item->sceneBoundingRect()));
     item->setFlags(QGraphicsItem::ItemIsMovable | QGraphicsItem::ItemIsSelectable);
@@ -202,6 +226,76 @@ void EditorWindow::drawShape(const QSqlRecord &record)
     item->setData(SavedPosition, item->pos());
     item->setToolTip(QString("№%1 — %2 (%3 × %4)")
                      .arg(id.toString()).arg(type).arg(width).arg(height));
+}
+
+EditorWindow::Link EditorWindow::selectedPair() const
+{
+    const auto selected = scene->selectedItems();
+    if (selected.size() != 2)
+        return {};
+
+    qint64 first = selected[0]->data(ShapeId).toLongLong();
+    qint64 second = selected[1]->data(ShapeId).toLongLong();
+    return {qMin(first, second), qMax(first, second)};
+}
+
+void EditorWindow::addLink()
+{
+    Link link = selectedPair();
+    if (link.first == link.second || lines.contains(link))
+        return;
+
+    QSqlQuery query;
+    query.prepare("INSERT INTO links (first_id, second_id) VALUES (?, ?)");
+    query.addBindValue(link.first);
+    query.addBindValue(link.second);
+    if (!query.exec()) {
+        QMessageBox::warning(this, "Ошибка создания связи", query.lastError().text());
+        return;
+    }
+
+    drawLink(link);
+    scene->clearSelection();
+    refreshTable();
+}
+
+void EditorWindow::loadLinks()
+{
+    QSqlQuery query;
+    if (!query.exec("SELECT first_id, second_id FROM links")) {
+        QMessageBox::warning(this, "Ошибка чтения связей", query.lastError().text());
+        return;
+    }
+    while (query.next())
+        drawLink({query.value(0).toLongLong(), query.value(1).toLongLong()});
+}
+
+void EditorWindow::drawLink(const Link &link)
+{
+    if (!shapes.contains(link.first) || !shapes.contains(link.second))
+        return;
+
+    auto *line = scene->addLine(linkSegment(link), QPen(QColor("#405d73"), 2));
+    line->setZValue(-1);
+    line->setAcceptedMouseButtons(Qt::NoButton);
+    lines.insert(link, line);
+}
+
+QLineF EditorWindow::linkSegment(const Link &link) const
+{
+    auto *first = shapes.value(link.first);
+    auto *second = shapes.value(link.second);
+    return QLineF(first->sceneBoundingRect().center(), second->sceneBoundingRect().center());
+}
+
+void EditorWindow::updateLines()
+{
+    for (auto it = lines.cbegin(); it != lines.cend(); ++it) {
+        QLineF segment = linkSegment(it.key());
+        // Изменение линии тоже вызывает сигнал changed.
+        if (it.value()->line() != segment)
+            it.value()->setLine(segment);
+    }
 }
 
 bool EditorWindow::eventFilter(QObject *object, QEvent *event)

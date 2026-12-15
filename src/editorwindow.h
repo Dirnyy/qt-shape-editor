@@ -1,10 +1,15 @@
 #pragma once
 
+#include <QLineF>
+#include <QMap>
 #include <QWidget>
 
 class QComboBox;
+class QGraphicsItem;
+class QGraphicsLineItem;
 class QGraphicsScene;
 class QGraphicsView;
+class QPushButton;
 class QSpinBox;
 class QSqlRecord;
 class QSqlTableModel;
@@ -24,6 +29,17 @@ private:
     void drawShape(const QSqlRecord &record);
     void savePositions();
 
+    using Link = QPair<qint64, qint64>;
+    Link selectedPair() const;
+    void addLink();
+    void loadLinks();
+    void drawLink(const Link &link);
+    QLineF linkSegment(const Link &link) const;
+    void updateLines();
+
+    QMap<qint64, QGraphicsItem *> shapes;
+    QMap<Link, QGraphicsLineItem *> lines;
+    QPushButton *linkButton;
     QGraphicsScene *scene;
     QGraphicsView *view;
     QComboBox *shapeType;
