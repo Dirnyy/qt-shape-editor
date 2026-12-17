@@ -11,5 +11,8 @@ add_executable(shape-editor
     src/main.cpp
     src/editorwindow.cpp
     src/editorwindow.h
+    src/countdelegate.cpp
+    src/countdelegate.h
+    src/polygon.h
 )
 target_link_libraries(shape-editor PRIVATE Qt5::Widgets Qt5::Sql)

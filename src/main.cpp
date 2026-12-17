@@ -20,6 +20,9 @@ QString openDatabase()
         return db.lastError().text();
 
     QSqlQuery query;
+    if (!query.exec("PRAGMA foreign_keys = ON"))
+        return query.lastError().text();
+
     if (!query.exec(R"(
         CREATE TABLE IF NOT EXISTS shapes (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -39,6 +42,35 @@ QString openDatabase()
         FROM shapes AS s
         JOIN (SELECT type, COUNT(*) AS total FROM shapes GROUP BY type) AS counts
         ON counts.type = s.type
+    )"))
+        return query.lastError().text();
+
+    // У каждой пары фигур один порядок записи: меньший номер идёт первым.
+    if (!query.exec(R"(
+        CREATE TABLE IF NOT EXISTS links (
+            first_id INTEGER NOT NULL REFERENCES shapes(id) ON DELETE CASCADE,
+            second_id INTEGER NOT NULL REFERENCES shapes(id) ON DELETE CASCADE,
+            PRIMARY KEY (first_id, second_id),
+            CHECK (first_id < second_id)
+        )
+    )"))
+        return query.lastError().text();
+
+    // Показываем связь в обеих строках таблицы, хотя храним её один раз.
+    if (!query.exec(R"(
+        CREATE VIEW IF NOT EXISTS shape_details AS
+        SELECT s.*, neighbors.ids
+        FROM shape_list AS s
+        LEFT JOIN (
+            SELECT shape_id, group_concat(other_id, ', ') AS ids
+            FROM (
+                SELECT first_id AS shape_id, second_id AS other_id FROM links
+                UNION ALL
+                SELECT second_id, first_id FROM links
+                ORDER BY 1, 2
+            )
+            GROUP BY shape_id
+        ) AS neighbors ON neighbors.shape_id = s.id
     )"))
         return query.lastError().text();
 
