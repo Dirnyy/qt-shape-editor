@@ -9,6 +9,7 @@ class QGraphicsItem;
 class QGraphicsLineItem;
 class QGraphicsScene;
 class QGraphicsView;
+class QLineEdit;
 class QPushButton;
 class QSpinBox;
 class QSqlRecord;
@@ -24,6 +25,10 @@ protected:
 
 private:
     void addShape();
+    void deleteShape();
+    void resetFilters();
+    void updateButtons();
+    void selectRows();
     QPointF freePosition(int width, int height) const;
     bool refreshTable();
     void drawShape(const QSqlRecord &record);
@@ -40,6 +45,10 @@ private:
     QMap<qint64, QGraphicsItem *> shapes;
     QMap<Link, QGraphicsLineItem *> lines;
     QPushButton *linkButton;
+    QPushButton *deleteButton;
+    QLineEdit *filterId;
+    QComboBox *filterType;
+    QLineEdit *filterCount;
     QGraphicsScene *scene;
     QGraphicsView *view;
     QComboBox *shapeType;
